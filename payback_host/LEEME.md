@@ -1,33 +1,98 @@
-# payback_host - motor nativo para Payback (iOS 2.1)
+# Motor anfitrión
 
-Ejecuta el binario ARMv6 **original** de Payback con los datos de **tu propio IPA**, sin emulador externo: un intérprete de ARM en C
-(`armcore.c`), una simulación de las 69 importaciones del sistema (`hle.c`) y, opcionalmente, las rutinas ensamblador más pesadas
-traducidas automáticamente a C (`lifted/`, generadas con `../payback_tools/arm2c.py`).
-No incluye nada del juego: necesita `Payload/Payback.app` extraído de tu IPA.
+`payback_host` contiene el motor C99 que carga el ejecutable Mach-O de Payback, implementa el intérprete ARMv6, resuelve sus importaciones y expone una API independiente de la capa Android.
 
-## Compilar y probar (Linux/macOS)
-    make
-    ./payback_host /ruta/Payback.app --docs /tmp/docs --frames 400 --skip-media --lift \
-        --taps '100,6,240,212;170,6,240,230;240,6,240,102;275,6,240,120;310,6,240,220' --save 400 --out /tmp/out
-Los fotogramas se guardan en bruto (480x320, RGB555 little-endian). Otras opciones: `--audio --wav f.wav`, `--accel x,y,z@fotograma`,
-`--measure a,b` (ms por fotograma), `--trace f` (llamadas al sistema).
+## Archivos
 
-## API (engine.h)
-`engine_create` / `engine_run_frame` (un fotograma a ~30 Hz) / `engine_framebuffer` / `engine_blit_rgba` / `engine_touch` /
-`engine_set_accel` / `engine_audio_render` / `engine_destroy`. Un solo hilo: el anfitrión llama a `engine_run_frame` y, entre llamadas,
-inyecta entrada y pide audio.
+| Archivo | Responsabilidad |
+|---|---|
+| `engine.c`, `engine.h` | Creación del motor, ciclo de fotogramas, framebuffer, entrada y audio |
+| `armcore.c`, `armcore.h` | Intérprete ARM en modo ARM |
+| `hle.c`, `hle.h` | Implementaciones anfitrionas para las importaciones del ejecutable |
+| `imports.inc` | Tabla de 69 direcciones de importación |
+| `lifted/` | Rutinas ARM traducidas a C y cabecera de runtime |
+| `main.c` | Programa anfitrión de pruebas por línea de comandos |
+| `tests/` | Pruebas JNI y comparación de paridad |
+| `android/` | Aplicación Android y puente JNI |
 
-## Pruebas
-- `tests/run_parity.sh`: compara el motor con la referencia de Unicorn (mismas llamadas al sistema y mismos fotogramas).
-- `tests/jnitest/`: prueba el puente JNI desde Java en PC.
+## API del motor
 
-## Android (esqueleto, SIN COMPILAR NI PROBAR en un dispositivo)
-`android/` contiene el proyecto Gradle + NDK (arm64-v8a y x86_64), el puente JNI (compilado y probado en PC con jni.h real)
-y `MainActivity.java` (importa el IPA, hilo del juego a 30 Hz, toques con cola, acelerómetro, AudioTrack).
-Pasos: abrir `android/` en Android Studio, ajustar la versión del plugin de Gradle, compilar, instalar, elegir tu `.ipa` al arrancar.
+La interfaz pública se define en `engine.h`.
 
-## Limitaciones conocidas
-- Vídeo de intro y música de streaming desactivados (`skip_media`): sus hilos no se ejecutan todavía.
-- Multitoque no verificado (solo se ha comprobado un dedo). El mapeo del acelerómetro de Android a iOS es una hipótesis.
-- Fotogramas con tráfico/combate sin medir. Rendimiento en móvil sin medir.
-- Solo se ha ejecutado en x86-64 Linux. iOS: el intérprete no necesita JIT, pero no se ha probado el proyecto de Xcode (no existe aún).
+Las operaciones principales son:
+
+- `engine_create()` y `engine_destroy()` para administrar la instancia.
+- `engine_run_frame()` para avanzar hasta completar un fotograma.
+- `engine_framebuffer()` y `engine_blit_rgba()` para acceder a la imagen.
+- `engine_touch()` y `engine_set_accel()` para enviar controles.
+- `engine_audio_rate()` y `engine_audio_render()` para consultar y obtener muestras de audio.
+
+El framebuffer lógico tiene 480 × 320 píxeles. `EngineConfig` define la carpeta `Payback.app`, la carpeta de escritura, el uso de rutinas traducidas, la omisión de medios de streaming, la traza opcional y la inicialización del audio.
+
+## Compilación del host de escritorio
+
+Requisitos: compilador C compatible con C99, Make o CMake y biblioteca matemática del sistema.
+
+Con Make:
+
+```bash
+make -C payback_host
+```
+
+El ejecutable resultante es `payback_host/payback_host`.
+
+Con CMake:
+
+```bash
+cmake -S payback_host -B payback_host/build -DCMAKE_BUILD_TYPE=Release
+cmake --build payback_host/build --parallel
+```
+
+## Ejecución
+
+El ejecutable recibe la carpeta `Payback.app`, no el archivo `.ipa`:
+
+```bash
+./payback_host/payback_host \
+  "/ruta/a/Payload/Payback.app" \
+  --docs ./docs \
+  --frames 150 \
+  --lift \
+  --skip-media \
+  --save 150 \
+  --out ./capturas
+```
+
+Opciones disponibles en `main.c`:
+
+| Opción | Descripción |
+|---|---|
+| `--docs DIR` | Directorio de archivos de escritura del juego |
+| `--frames N` | Número máximo de fotogramas a ejecutar |
+| `--taps LISTA` | Toques en formato `fotograma,duración,x,y`, separados por punto y coma |
+| `--save LISTA` | Fotogramas que se guardarán; acepta `all` |
+| `--out DIR` | Directorio de salida de fotogramas |
+| `--trace ARCHIVO` | Archivo de traza de llamadas |
+| `--lift` | Activa las rutinas traducidas a C |
+| `--skip-media` | Omite las rutas de apertura de vídeo/música de streaming configuradas |
+| `--measure A,B` | Mide el intervalo de fotogramas indicado |
+| `--accel X,Y,Z@FRAME` | Inyecta una lectura del acelerómetro |
+| `--audio` | Inicializa y renderiza el audio |
+| `--wav ARCHIVO` | Guarda la salida de audio en WAV |
+
+Ejemplo de entrada táctil:
+
+```bash
+--taps "100,6,240,212;170,6,240,230"
+```
+
+El programa guarda los fotogramas brutos en RGB555. Para comparar dos ejecuciones, utilizá la misma configuración y secuencia de entrada.
+
+## Aplicación Android
+
+El proyecto Android está en `android/`. Abrí esa carpeta en Android Studio. La biblioteca compartida se compila desde `android/app/src/main/cpp/CMakeLists.txt`, que incorpora `payback_jni.c` junto con los archivos del motor y las rutinas traducidas.
+
+La arquitectura y la configuración de la aplicación se describen en:
+
+- [../docs/ARQUITECTURA.md](../docs/ARQUITECTURA.md)
+- [../docs/COMPILACION_ANDROID.md](../docs/COMPILACION_ANDROID.md)
